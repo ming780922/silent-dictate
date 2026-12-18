@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.view.Gravity
 import android.widget.FrameLayout
 import app.silentdictate.Prefs
 import app.silentdictate.lips.DictationController
@@ -31,6 +32,11 @@ class SilentDictateImeService : InputMethodService() {
     private var root: FrameLayout? = null
     private var keyboardView: KeyboardView? = null
     private var micPanel: MicPanel? = null
+    private var candidateBar: CandidateBar? = null
+
+    /** Suggestions waiting for a pick; the first is shown as composing text. */
+    private var pending: List<String>? = null
+    private var pendingLead = ""
     private var mode = Mode.Letters
 
     /** The field a dictation was started in; results only ever go back there. */
@@ -56,7 +62,7 @@ class SilentDictateImeService : InputMethodService() {
                     )
                 }
 
-                override fun onDictationResult(text: String) = commitDictation(text)
+                override fun onDictationCandidates(options: List<String>) = offerDictation(options)
 
                 override fun onFacePresence(visible: Boolean) {
                     micPanel?.setFaceVisible(visible)
@@ -91,10 +97,23 @@ class SilentDictateImeService : InputMethodService() {
         val wanted = (if (landscape) 200f else 252f) * dm.density
         val heightPx = min(wanted, dm.heightPixels * 0.55f).toInt()
 
+        val bar = CandidateBar(this).apply {
+            visibility = View.GONE
+            listener = object : CandidateBar.Listener {
+                override fun onPick(index: Int) = pickCandidate(index)
+                override fun onDiscard() = discardCandidates()
+            }
+        }
+        candidateBar = bar
+
         val frame = FrameLayout(this).apply {
             setBackgroundColor(Palette.bg)
             addView(keys, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, heightPx))
             addView(mic, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, heightPx))
+            // over the top of the dictation page, above the mic button
+            addView(bar, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, (48f * dm.density).toInt(), Gravity.TOP
+            ))
         }
         root = frame
 
@@ -151,6 +170,8 @@ class SilentDictateImeService : InputMethodService() {
     private fun wireMic(mic: MicPanel) {
         mic.setListener(object : MicPanel.Listener {
             override fun onHoldStart() {
+                // a new dictation accepts whatever the last one is showing
+                acceptCandidates()
                 dictationTarget = editorKey()
                 controller?.beginHold()
             }
@@ -190,6 +211,7 @@ class SilentDictateImeService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        acceptCandidates()
         // the camera only runs while the dictation page is visible
         controller?.deactivate()
         if (mode == Mode.Mic) showMode(Mode.Letters, animate = false)
@@ -203,6 +225,8 @@ class SilentDictateImeService : InputMethodService() {
         super.onUpdateSelection(
             oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd
         )
+        // the user moved the cursor out of the suggestion: it stays as it is
+        if (pending != null && candidatesStart == -1) clearCandidates()
         refreshCaps()
     }
 
@@ -274,11 +298,16 @@ class SilentDictateImeService : InputMethodService() {
         }
     }
 
-    private fun commitDictation(text: String) {
+    /**
+     * Shows a dictation's suggestions: the first goes into the field as
+     * composing (underlined) text and the bar lists them all until one is picked.
+     */
+    private fun offerDictation(options: List<String>) {
         // a slow cleanup can finish after the user moved on; never type into another field
         // (or another app, or a password box) than the one they dictated for
         val target = dictationTarget
         dictationTarget = null
+        if (options.isEmpty()) return
         if (target == null || target != editorKey() || !isInputViewShown ||
             isPasswordField(currentInputEditorInfo)
         ) {
@@ -287,9 +316,47 @@ class SilentDictateImeService : InputMethodService() {
         }
         val ic = currentInputConnection ?: return
         val before = ic.getTextBeforeCursor(1, 0)
-        val lead = if (!before.isNullOrEmpty() && !before.last().isWhitespace()) " " else ""
-        ic.commitText(lead + text, 1)
+        pendingLead = if (!before.isNullOrEmpty() && !before.last().isWhitespace()) " " else ""
+        pending = options
+        ic.setComposingText(pendingLead + options[0], 1)
+        candidateBar?.show(options)
         prefs.swipeHintDone = true
+    }
+
+    private fun pickCandidate(index: Int) {
+        val options = pending ?: return
+        val choice = options.getOrNull(index) ?: return
+        currentInputConnection?.let { ic ->
+            ic.beginBatchEdit()
+            ic.setComposingText(pendingLead + choice, 1)
+            ic.finishComposingText()
+            ic.endBatchEdit()
+        }
+        clearCandidates()
+    }
+
+    private fun discardCandidates() {
+        if (pending == null) return
+        currentInputConnection?.let { ic ->
+            ic.beginBatchEdit()
+            ic.setComposingText("", 1)
+            ic.finishComposingText()
+            ic.endBatchEdit()
+        }
+        clearCandidates()
+    }
+
+    /** Keeps the suggestion currently in the field. */
+    private fun acceptCandidates() {
+        if (pending == null) return
+        currentInputConnection?.finishComposingText()
+        clearCandidates()
+    }
+
+    private fun clearCandidates() {
+        pending = null
+        pendingLead = ""
+        candidateBar?.hide()
     }
 
     // ------------------------------------------------------------------ pages
@@ -306,6 +373,7 @@ class SilentDictateImeService : InputMethodService() {
             mic.setState(MicPanel.State.IDLE, null)
             controller?.activate() // may report a missing model / permission into the panel
         } else {
+            acceptCandidates()
             controller?.deactivate()
         }
 

@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import app.silentdictate.Prefs
 import app.silentdictate.ai.OpenRouterClient
+import app.silentdictate.lips.model.CtcDecoder
 import app.silentdictate.lips.model.LipReaderEngine
 import app.silentdictate.lips.model.ModelManager
 import app.silentdictate.util.SimpleLifecycleOwner
@@ -42,7 +43,8 @@ class DictationController(
 ) {
     interface Listener {
         fun onDictationState(state: State, message: String?, isError: Boolean)
-        fun onDictationResult(text: String)
+        /** Readings to choose from, most likely first; never empty. */
+        fun onDictationCandidates(options: List<String>)
         fun onFacePresence(visible: Boolean)
     }
 
@@ -272,41 +274,45 @@ class DictationController(
         scope.launch {
             try {
                 // the model writes capitals only; work with normal text from here on
-                val raw = try {
+                val readings = try {
                     // long holds are read in pieces cut at pauses, so memory stays flat
                     val pieces = Chunker.split(captured)
-                    val parts = ArrayList<String>(pieces.size)
+                    val parts = ArrayList<List<Pair<String, Float>>>(pieces.size)
                     for ((i, piece) in pieces.withIndex()) {
                         if (pieces.size > 1) {
                             listener.onDictationState(
                                 State.THINKING, "reading part ${i + 1} of ${pieces.size}…", false
                             )
                         }
-                        parts.add(engine.transcribe(piece))
+                        parts.add(engine.transcribeNBest(piece, N_BEST).map { (t, p) -> t.lowercase() to p })
                     }
-                    parts.joinToString(" ").replace(Regex("\\s+"), " ").trim().lowercase()
+                    CtcDecoder.combinePieces(parts, N_BEST)
                 } catch (t: Throwable) {
                     Log.w(TAG, "transcribe failed", t)
-                    ""
+                    emptyList()
                 }
-                if (raw.isBlank()) {
+                if (readings.isEmpty()) {
                     listener.onDictationState(
                         State.IDLE, "Couldn’t read your lips — face the camera in good light", true
                     )
                     return@launch
                 }
+                val raw = readings.first()
 
-                var finalText = Frames.sentenceCase(raw)
+                // without cleanup the beam's readings are the candidates
+                var options = readings.map { Frames.sentenceCase(it) }.distinct()
                 var note: String? = null
                 if (prefs.useOpenRouter) {
                     if (prefs.openRouterKey.isBlank()) {
-                        note = "No OpenRouter key — inserted raw text"
+                        note = "No OpenRouter key — showing raw readings"
                     } else {
                         when (val outcome = client.cleanUp(
                             key = prefs.openRouterKey,
                             model = prefs.openRouterModel,
                             rawLipRead = raw,
                             contextBefore = textContextProvider(),
+                            alternatives = readings.drop(1),
+                            wantOptions = true,
                             // live progress during rate-limit waits / fallbacks
                             onStatus = { msg ->
                                 main.post {
@@ -314,13 +320,15 @@ class DictationController(
                                 }
                             },
                         )) {
-                            is OpenRouterClient.Result.Ok -> finalText = outcome.text
+                            // keep the raw best reading last, in case the model guessed wrong
+                            is OpenRouterClient.Result.Ok ->
+                                options = (outcome.options + Frames.sentenceCase(raw)).distinct()
                             is OpenRouterClient.Result.Error ->
-                                note = "${outcome.userMessage} — inserted raw text"
+                                note = "${outcome.userMessage} — showing raw readings"
                         }
                     }
                 }
-                listener.onDictationResult(finalText)
+                listener.onDictationCandidates(options)
                 listener.onDictationState(State.IDLE, note, note != null)
             } finally {
                 inFlight = false
@@ -331,6 +339,8 @@ class DictationController(
 
     companion object {
         private const val TAG = "SilentDictate"
+        /** Readings kept from the beam search, and suggestions shown. */
+        private const val N_BEST = 5
         private const val MIN_FRAMES = 12   // ~0.5 s at 25 fps
         // Long holds are split into ≤7 s pieces (see Chunker), so the model's memory
         // no longer limits length. This cap only bounds the frame buffer: 60 s at

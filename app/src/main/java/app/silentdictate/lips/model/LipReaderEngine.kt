@@ -171,18 +171,43 @@ class LipReaderEngine(private val context: Context) {
             val sp = requireNotNull(spec)
             if (frames.isEmpty()) return@withContext ""
             synchronized(s) {
-                val windows: List<List<FloatArray>> = when {
-                    sp.fixedT <= 0 -> listOf(frames)
-                    // pad a short tail by holding the last frame
-                    else -> frames.chunked(sp.fixedT).map { it + List(sp.fixedT - it.size) { _ -> it.last() } }
+                windows(frames, sp).joinToString(" ") { w ->
+                    CtcDecoder.toText(CtcDecoder.greedy(infer(s, sp, w), sp.blankId), vocab, sp.ignore)
                 }
-                windows.joinToString(" ") { infer(s, sp, it) }
                     .replace(Regex("\\s+"), " ")
                     .trim()
             }
         }
 
-    private fun infer(s: OrtSession, sp: Spec, use: List<FloatArray>): String {
+    /**
+     * Like [transcribe], but returns up to [n] different readings, most likely
+     * first, each with its log-probability. Uses CTC beam search.
+     */
+    suspend fun transcribeNBest(frames: List<FloatArray>, n: Int): List<Pair<String, Float>> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val s = requireNotNull(session) { "engine not ready" }
+            val sp = requireNotNull(spec)
+            if (frames.isEmpty()) return@withContext emptyList()
+            synchronized(s) {
+                // fixed-length windows are decoded as one sequence of steps
+                val steps = windows(frames, sp).flatMap { infer(s, sp, it) }
+                val seen = LinkedHashMap<String, Float>()
+                for (h in CtcDecoder.beamSearch(steps, sp.blankId, beamWidth = n * 2, nBest = n * 2)) {
+                    val text = CtcDecoder.toText(h.tokens, vocab, sp.ignore)
+                    if (text.isNotBlank() && text !in seen) seen[text] = h.logProb
+                }
+                seen.entries.take(n).map { it.key to it.value }
+            }
+        }
+
+    private fun windows(frames: List<FloatArray>, sp: Spec): List<List<FloatArray>> = when {
+        sp.fixedT <= 0 -> listOf(frames)
+        // pad a short tail by holding the last frame
+        else -> frames.chunked(sp.fixedT).map { it + List(sp.fixedT - it.size) { _ -> it.last() } }
+    }
+
+    /** Runs the model on one window; returns one row of outputs per time step. */
+    private fun infer(s: OrtSession, sp: Spec, use: List<FloatArray>): List<FloatArray> {
         val t = use.size
         val env = OrtEnvironment.getEnvironment()
         val order = sp.order
@@ -239,41 +264,8 @@ class LipReaderEngine(private val context: Context) {
                     (v[0] as Array<*>).isArrayOf<FloatArray>() -> (v[0] as Array<FloatArray>).toList()
                 else -> emptyList()
             }
-            decode(steps, sp)
+            steps
         }
-    }
-
-    /** Greedy CTC: argmax per step, collapse repeats, drop blanks, join tokens. */
-    private fun decode(logits: List<FloatArray>, sp: Spec): String {
-        val vocab = this.vocab
-        if (vocab.isEmpty()) return ""
-        val sb = StringBuilder()
-        var prev = -1
-        for (step in logits) {
-            var best = 0
-            var bestVal = Float.NEGATIVE_INFINITY
-            for (i in step.indices) {
-                if (step[i] > bestVal) {
-                    bestVal = step[i]
-                    best = i
-                }
-            }
-            if (best == sp.blankId) {
-                prev = -1 // a blank separates genuine repeats
-                continue
-            }
-            if (best == prev) continue
-            prev = best
-            val tok = vocab.getOrNull(best) ?: continue
-            if (tok.isEmpty() || tok in sp.ignore) continue
-            sb.append(
-                when (tok) {
-                    "<space>", "|", "_" -> " "
-                    else -> tok.replace('\u2581', ' ') // sentencepiece word marker
-                }
-            )
-        }
-        return sb.toString().replace(Regex("\\s+"), " ").trim()
     }
 
     private var vocab: List<String> = emptyList()

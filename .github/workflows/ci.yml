@@ -26,8 +26,8 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Build debug APKs, run lint, compile instrumented tests
-        run: ./gradlew assembleDebug lintDebug compileDebugAndroidTestKotlin
+      - name: Unit tests, build debug APKs, run lint, compile instrumented tests
+        run: ./gradlew testDebugUnitTest assembleDebug lintDebug compileDebugAndroidTestKotlin
 
       - name: Upload debug APKs
         uses: actions/upload-artifact@v4
