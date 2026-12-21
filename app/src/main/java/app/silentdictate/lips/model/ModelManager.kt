@@ -1,6 +1,7 @@
 package app.silentdictate.lips.model
 
 import android.content.Context
+import app.silentdictate.Prefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -24,10 +25,13 @@ import java.util.zip.ZipInputStream
  * Installs are atomic: files are unpacked into a staging directory, verified
  * by actually loading the model, and only then replace the current install.
  */
-class ModelManager(context: Context) {
+class ModelManager(context: Context, val language: String = Prefs(context).language) {
 
     private val context: Context = context.applicationContext
-    private val dir = File(this.context.filesDir, "model")
+    private val isZh = language == Prefs.LANG_ZH
+    /** Each language keeps its own install, so switching never re-downloads. */
+    val dir: File = dirFor(this.context, language)
+    private val suffix = if (isZh) "_zh" else ""
 
     data class Status(
         val installed: Boolean,
@@ -88,6 +92,28 @@ class ModelManager(context: Context) {
         """.trimIndent()
     }
 
+    /**
+     * The Chinese lip reader: CNVSRC 2025 baseline (CN-CVS + CN-CVS2/3 + CNVSRC
+     * data, 31.6% CER with its attention decoder), encoder + CTC head exported
+     * to ONNX (int8 matmuls) by tools/export_cnvsrc_model.py. Outputs 4,468 simplified
+     * characters; the app converts them to Traditional (Taiwan).
+     * Weights are non-commercial / benchmarking use only.
+     *
+     * Shipped as a model zip (model.onnx + config.json + vocab.txt).
+     */
+    object ChineseRecommended {
+        const val NAME = "CNVSRC 2025 Mandarin lip reader"
+        const val SIZE_MB = 300
+        /** Empty until the zip is hosted; then the app can download it in place of importing. */
+        const val ZIP_URL = ""
+        const val ZIP_SHA256 = ""
+    }
+
+    val recommendedName: String get() = if (isZh) ChineseRecommended.NAME else Recommended.NAME
+    val recommendedSizeMb: Int get() = if (isZh) ChineseRecommended.SIZE_MB else Recommended.SIZE_MB
+    /** Whether [installRecommended] can fetch this language's model, or it must be imported. */
+    val canDownload: Boolean get() = !isZh || ChineseRecommended.ZIP_URL.isNotEmpty()
+
     private val http by lazy {
         OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -122,6 +148,33 @@ class ModelManager(context: Context) {
 
     /** Download and install [Recommended]. [onProgress] gets 0..1. */
     suspend fun installRecommended(onProgress: (Float) -> Unit = {}): InstallResult =
+        if (isZh) installChinese(onProgress) else installEnglish(onProgress)
+
+    private suspend fun installChinese(onProgress: (Float) -> Unit): InstallResult =
+        withContext(Dispatchers.IO) {
+            if (!canDownload) return@withContext InstallResult.Error("Import the Chinese model .zip instead")
+            val needMb = ChineseRecommended.SIZE_MB * 2 + 50 // zip + unpacked copy
+            val freeMb = context.filesDir.usableSpace / (1024 * 1024)
+            if (freeMb < needMb) {
+                return@withContext InstallResult.Error(
+                    "Not enough storage — free up ${needMb - freeMb} MB and try again"
+                )
+            }
+            val zip = File(context.filesDir, "model_download$suffix.zip")
+            try {
+                val total = ChineseRecommended.SIZE_MB * 1024f * 1024f
+                fetch(ChineseRecommended.ZIP_URL, zip, ChineseRecommended.ZIP_SHA256) { done ->
+                    onProgress((done / total).coerceAtMost(0.99f))
+                }?.let { return@withContext InstallResult.Error(it) }
+                zip.inputStream().use { install(it) }.also { if (it is InstallResult.Ok) onProgress(1f) }
+            } catch (e: java.io.IOException) {
+                InstallResult.Error("Network problem — ${e.message ?: "check your connection"}")
+            } finally {
+                zip.delete()
+            }
+        }
+
+    private suspend fun installEnglish(onProgress: (Float) -> Unit): InstallResult =
         withContext(Dispatchers.IO) {
             // download (203 MB) + headroom; the old model, if any, is freed only after the swap
             val needMb = Recommended.SIZE_MB + 50
@@ -131,7 +184,7 @@ class ModelManager(context: Context) {
                     "Not enough storage — free up ${needMb - freeMb} MB and try again"
                 )
             }
-            val staging = File(context.filesDir, "model_staging")
+            val staging = File(context.filesDir, "model_staging$suffix")
             staging.deleteRecursively()
             staging.mkdirs()
             try {
@@ -160,7 +213,7 @@ class ModelManager(context: Context) {
      */
     suspend fun installFromFiles(onnx: File, tokensJson: File, move: Boolean = false): InstallResult =
         withContext(Dispatchers.IO) {
-            val staging = File(context.filesDir, "model_staging_files")
+            val staging = File(context.filesDir, "model_staging_files$suffix")
             staging.deleteRecursively()
             staging.mkdirs()
             try {
@@ -195,7 +248,7 @@ class ModelManager(context: Context) {
         // Swap whole directories so a crash can never leave old and new files mixed:
         // model -> model_old, staging -> model, then drop model_old.
         synchronized(SWAP_LOCK) {
-            val old = File(context.filesDir, "model_old")
+            val old = File(context.filesDir, "model_old$suffix")
             old.deleteRecursively()
             if (dir.exists() && !dir.renameTo(old)) return InstallResult.Error("Couldn’t replace the old model")
             if (!staging.renameTo(dir)) {
@@ -210,7 +263,7 @@ class ModelManager(context: Context) {
     /** If the app died between the two renames above, put the previous model back. */
     private fun recoverInterruptedSwap() {
         synchronized(SWAP_LOCK) {
-            val old = File(context.filesDir, "model_old")
+            val old = File(context.filesDir, "model_old$suffix")
             if (!old.exists()) return
             if (!dir.exists() || REQUIRED.any { !File(dir, it).exists() }) {
                 dir.deleteRecursively()
@@ -223,7 +276,7 @@ class ModelManager(context: Context) {
 
     /** Install from a zip stream (file picker or download). */
     suspend fun install(zip: InputStream): InstallResult = withContext(Dispatchers.IO) {
-        val staging = File(context.filesDir, "model_staging")
+        val staging = File(context.filesDir, "model_staging$suffix")
         staging.deleteRecursively()
         staging.mkdirs()
         try {
@@ -254,6 +307,9 @@ class ModelManager(context: Context) {
     }
 
     companion object {
+        fun dirFor(context: Context, language: String): File =
+            File(context.filesDir, if (language == Prefs.LANG_ZH) "model_zh" else "model")
+
         private val REQUIRED = listOf("model.onnx", "config.json", "vocab.txt")
 
         /** Held while directories are swapped, so recovery never runs mid-swap. */

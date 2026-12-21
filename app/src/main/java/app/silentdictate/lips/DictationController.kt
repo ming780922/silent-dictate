@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import app.silentdictate.Prefs
 import app.silentdictate.ai.OpenRouterClient
+import app.silentdictate.lang.ChineseConverter
 import app.silentdictate.lips.model.CtcDecoder
 import app.silentdictate.lips.model.LipReaderEngine
 import app.silentdictate.lips.model.ModelManager
@@ -56,7 +57,10 @@ class DictationController(
     private val owner = SimpleLifecycleOwner().also { it.emit(Lifecycle.Event.ON_CREATE) }
 
     private val engine = LipReaderEngine(this.context)
-    private val modelManager = ModelManager(this.context)
+    /** Follows the language picked in settings; each language has its own model. */
+    private val modelManager: ModelManager
+        get() = ModelManager(context, prefs.language)
+    private val chinese: Boolean get() = prefs.language == Prefs.LANG_ZH
     private val client = OpenRouterClient()
 
     private var loadedStamp = -1L
@@ -82,7 +86,8 @@ class DictationController(
     /** Something the user has to fix before dictation can work, or null. */
     fun readinessProblem(): String? = when {
         !hasCameraPermission() -> "Camera access needed — open Silent Dictate"
-        !modelManager.status().installed -> "No lip model yet — open Silent Dictate"
+        !modelManager.status().installed ->
+            if (chinese) "No Chinese lip model yet — open Silent Dictate" else "No lip model yet — open Silent Dictate"
         else -> loadError
     }
 
@@ -143,10 +148,11 @@ class DictationController(
     /** (Re)loads the model if it was installed or replaced since last time. */
     private suspend fun ensureEngine(): Boolean = engineLock.withLock {
         // one load at a time: two overlapping prepare() calls would close each other's session
-        val stamp = modelManager.stamp()
+        val mm = modelManager
+        val stamp = mm.stamp().let { if (it == 0L) 0L else it xor mm.language.hashCode().toLong() }
         if (stamp == 0L) return@withLock false
         if (engine.ready() && stamp == loadedStamp) return@withLock true
-        val result = withContext(Dispatchers.IO) { engine.prepare() }
+        val result = withContext(Dispatchers.IO) { engine.prepare(mm.dir) }
         when (result) {
             is LipReaderEngine.Ready.Yes -> {
                 loadError = null
@@ -273,7 +279,11 @@ class DictationController(
         inFlight = true
         scope.launch {
             try {
-                // the model writes capitals only; work with normal text from here on
+                val zh = chinese
+                // the English model writes capitals only; work with normal text from here on.
+                // The Chinese one writes simplified characters: show Traditional (Taiwan).
+                val cc = if (zh) withContext(Dispatchers.IO) { ChineseConverter.s2twp(context) } else null
+                val toText: (String) -> String = { t -> cc?.convert(t.replace(" ", "")) ?: t.lowercase() }
                 val readings = try {
                     // long holds are read in pieces cut at pauses, so memory stays flat
                     val pieces = Chunker.split(captured)
@@ -284,9 +294,9 @@ class DictationController(
                                 State.THINKING, "reading part ${i + 1} of ${pieces.size}…", false
                             )
                         }
-                        parts.add(engine.transcribeNBest(piece, N_BEST).map { (t, p) -> t.lowercase() to p })
+                        parts.add(engine.transcribeNBest(piece, N_BEST).map { (t, p) -> toText(t) to p })
                     }
-                    CtcDecoder.combinePieces(parts, N_BEST)
+                    CtcDecoder.combinePieces(parts, N_BEST, separator = if (zh) "" else " ")
                 } catch (t: Throwable) {
                     Log.w(TAG, "transcribe failed", t)
                     emptyList()
@@ -300,7 +310,8 @@ class DictationController(
                 val raw = readings.first()
 
                 // without cleanup the beam's readings are the candidates
-                var options = readings.map { Frames.sentenceCase(it) }.distinct()
+                val finish: (String) -> String = if (zh) { t -> t } else { t -> Frames.sentenceCase(t) }
+                var options = readings.map(finish).distinct()
                 var note: String? = null
                 if (prefs.useOpenRouter) {
                     if (prefs.openRouterKey.isBlank()) {
@@ -313,6 +324,7 @@ class DictationController(
                             contextBefore = textContextProvider(),
                             alternatives = readings.drop(1),
                             wantOptions = true,
+                            chinese = zh,
                             // live progress during rate-limit waits / fallbacks
                             onStatus = { msg ->
                                 main.post {
@@ -322,7 +334,7 @@ class DictationController(
                         )) {
                             // keep the raw best reading last, in case the model guessed wrong
                             is OpenRouterClient.Result.Ok ->
-                                options = (outcome.options + Frames.sentenceCase(raw)).distinct()
+                                options = (outcome.options.map { cc?.convert(it) ?: it } + finish(raw)).distinct()
                             is OpenRouterClient.Result.Error ->
                                 note = "${outcome.userMessage} — showing raw readings"
                         }

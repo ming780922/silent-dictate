@@ -131,11 +131,15 @@ object CtcDecoder {
      * pieces whose runner-up is closest to their best. Duplicates and blanks
      * are dropped.
      */
-    fun combinePieces(pieces: List<List<Pair<String, Float>>>, limit: Int): List<String> {
+    fun combinePieces(
+        pieces: List<List<Pair<String, Float>>>,
+        limit: Int,
+        separator: String = " ",
+    ): List<String> {
         val usable = pieces.filter { it.isNotEmpty() }
         if (usable.isEmpty()) return emptyList()
         val best = usable.map { it[0].first }
-        fun join(parts: List<String>) = parts.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+        fun join(parts: List<String>) = parts.joinToString(separator).replace(Regex("\\s+"), " ").trim()
 
         val swaps = ArrayList<Triple<Int, Int, Float>>() // (piece, rank, score gap)
         usable.forEachIndexed { pi, list ->

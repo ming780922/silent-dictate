@@ -46,10 +46,10 @@ class LipReaderEngine(private val context: Context) {
     private var spec: Spec? = null
 
     /** Loads the installed model, replacing any previous session. Call from IO. */
-    fun prepare(): Ready {
+    fun prepare(dir: File = File(context.filesDir, "model")): Ready {
         close()
         spec = null
-        val result = load(File(context.filesDir, "model"))
+        val result = load(dir)
         if (result is Loaded.Ok) {
             session = result.session
             spec = result.spec

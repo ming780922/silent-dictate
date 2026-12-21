@@ -50,6 +50,8 @@ class SettingsActivity : AppCompatActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var prefs: Prefs
     private lateinit var modelManager: ModelManager
+    private lateinit var langEn: View
+    private lateinit var langZh: View
 
     private lateinit var scroll: ScrollView
     private lateinit var stepsContainer: LinearLayout
@@ -120,6 +122,11 @@ class SettingsActivity : AppCompatActivity() {
         modelImport = findViewById(R.id.model_import)
         modelDownload = findViewById(R.id.model_download)
         modelRemove = findViewById(R.id.model_remove)
+        langEn = findViewById(R.id.lang_en)
+        langZh = findViewById(R.id.lang_zh)
+        langEn.setOnClickListener { setLanguage(Prefs.LANG_EN) }
+        langZh.setOnClickListener { setLanguage(Prefs.LANG_ZH) }
+        applyLanguage()
 
         segOr.setOnClickListener { setUseOpenRouter(true) }
         segRaw.setOnClickListener { setUseOpenRouter(false) }
@@ -268,6 +275,22 @@ class SettingsActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------ lip model
 
+    /** English and Chinese each have their own model; the picked one is used for dictation. */
+    private fun setLanguage(lang: String) {
+        if (prefs.language == lang || ModelInstaller.busy) return
+        prefs.language = lang
+        ModelInstaller.clearError()
+        applyLanguage()
+        refreshModel()
+        rebuildSteps()
+    }
+
+    private fun applyLanguage() {
+        modelManager = ModelManager(this, prefs.language)
+        styleSegment(langEn, prefs.language == Prefs.LANG_EN)
+        styleSegment(langZh, prefs.language == Prefs.LANG_ZH)
+    }
+
     private fun refreshModel() {
         val st = modelManager.status()
         if (!busy) {
@@ -277,13 +300,17 @@ class SettingsActivity : AppCompatActivity() {
             modelDetail.text = if (st.installed) {
                 "Runs on your phone. Video never leaves it."
             } else {
-                "${ModelManager.Recommended.NAME}, ${ModelManager.Recommended.SIZE_MB} MB. Best downloaded on Wi-Fi."
+                if (modelManager.canDownload) {
+                    "${modelManager.recommendedName}, ${modelManager.recommendedSizeMb} MB. Best downloaded on Wi-Fi."
+                } else {
+                    "${modelManager.recommendedName}: import its model .zip (about ${modelManager.recommendedSizeMb} MB)."
+                }
             }
             modelDetail.setTextColor(Palette.textSecondary)
             modelProgress.visibility = View.GONE
         }
         modelDownload.text = if (st.installed) "Re-download" else "Download"
-        modelDownload.visibility = if (st.installed) View.GONE else View.VISIBLE
+        modelDownload.visibility = if (st.installed || !modelManager.canDownload) View.GONE else View.VISIBLE
         modelRemove.visibility = if (st.installed && !busy) View.VISIBLE else View.GONE
     }
 
@@ -328,7 +355,7 @@ class SettingsActivity : AppCompatActivity() {
                 modelStatus.text = "Couldn’t install the model"
                 modelDetail.text = state.message
                 modelDetail.setTextColor(Palette.danger)
-                modelDownload.visibility = View.VISIBLE
+                modelDownload.visibility = if (modelManager.canDownload) View.VISIBLE else View.GONE
                 modelDownload.text = "Try again"
             }
         }

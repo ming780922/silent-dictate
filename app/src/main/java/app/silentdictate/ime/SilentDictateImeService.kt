@@ -298,6 +298,15 @@ class SilentDictateImeService : InputMethodService() {
         }
     }
 
+    private fun isCjk(c: Char?): Boolean {
+        if (c == null) return false
+        val block = Character.UnicodeBlock.of(c)
+        return block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
+            block == Character.UnicodeBlock.CJK_SYMBOLS_AND_PUNCTUATION ||
+            block == Character.UnicodeBlock.HALFWIDTH_AND_FULLWIDTH_FORMS ||
+            block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A
+    }
+
     /**
      * Shows a dictation's suggestions: the first goes into the field as
      * composing (underlined) text and the bar lists them all until one is picked.
@@ -316,7 +325,10 @@ class SilentDictateImeService : InputMethodService() {
         }
         val ic = currentInputConnection ?: return
         val before = ic.getTextBeforeCursor(1, 0)
-        pendingLead = if (!before.isNullOrEmpty() && !before.last().isWhitespace()) " " else ""
+        // Chinese runs on without spaces, so no space before or after a CJK character
+        pendingLead = if (!before.isNullOrEmpty() && !before.last().isWhitespace() &&
+            !isCjk(before.last()) && !isCjk(options[0].firstOrNull())
+        ) " " else ""
         pending = options
         ic.setComposingText(pendingLead + options[0], 1)
         candidateBar?.show(options)

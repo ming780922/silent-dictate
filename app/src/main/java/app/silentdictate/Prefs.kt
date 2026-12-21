@@ -27,11 +27,19 @@ class Prefs(context: Context) {
         }
         set(value) = sp.edit().putString(KEY_OPENROUTER_MODEL, value.trim()).apply()
 
+    /** Dictation language: [LANG_EN] or [LANG_ZH] (Traditional Chinese, Taiwan). Each has its own model. */
+    var language: String
+        get() = sp.getString(KEY_LANGUAGE, LANG_EN).takeIf { it == LANG_ZH } ?: LANG_EN
+        set(value) = sp.edit().putString(KEY_LANGUAGE, if (value == LANG_ZH) LANG_ZH else LANG_EN).apply()
+
     var swipeHintDone: Boolean
         get() = sp.getBoolean(KEY_SWIPE_HINT, false)
         set(value) = sp.edit().putBoolean(KEY_SWIPE_HINT, value).apply()
 
     companion object {
+        const val LANG_EN = "en"
+        const val LANG_ZH = "zh-TW"
+        private const val KEY_LANGUAGE = "language"
         /**
          * A specific small/fast model, not the `openrouter/free` router: the
          * router lands on huge reasoning models that are slow and rate-limited,
