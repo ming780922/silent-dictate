@@ -408,6 +408,55 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
+        <!-- ================== PERSONAL TRAINING (Chinese) ================== -->
+        <TextView
+            android:id="@+id/train_label"
+            style="@style/Text.Label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="34dp"
+            android:text="Personal training" />
+
+        <LinearLayout
+            android:id="@+id/train_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/card"
+            android:orientation="vertical"
+            android:padding="18dp">
+
+            <TextView
+                style="@style/Text.Title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="教模型認得你的嘴型" />
+
+            <TextView
+                android:id="@+id/train_status"
+                style="@style/Text.Body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp" />
+
+            <Button
+                android:id="@+id/train_record"
+                style="@style/Button.Primary"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="錄製訓練句子" />
+
+            <TextView
+                style="@style/Text.Body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="錄 100～300 句無聲念的句子，匯出後用電腦或雲端 GPU 微調（只調小型 LoRA 轉接層），再匯入新模型。錄音只存在手機上。"
+                android:textColor="@color/text_faint"
+                android:textSize="12sp" />
+        </LinearLayout>
+
         <!-- ================== UPDATES ================== -->
         <TextView
             style="@style/Text.Label"
