@@ -95,7 +95,7 @@ class ModelManager(context: Context, val language: String = Prefs(context).langu
     /**
      * The Chinese lip reader: CNVSRC 2025 baseline (CN-CVS + CN-CVS2/3 + CNVSRC
      * data, 31.6% CER with its attention decoder), encoder + CTC head exported
-     * to int8 ONNX by tools/export_cnvsrc_model.py. Outputs 4,468 simplified
+     * to ONNX (int8 matmuls) by tools/export_cnvsrc_model.py. Outputs 4,468 simplified
      * characters; the app converts them to Traditional (Taiwan).
      * Weights are non-commercial / benchmarking use only.
      *
@@ -103,7 +103,7 @@ class ModelManager(context: Context, val language: String = Prefs(context).langu
      */
     object ChineseRecommended {
         const val NAME = "CNVSRC 2025 Mandarin lip reader"
-        const val SIZE_MB = 240
+        const val SIZE_MB = 300
         /** Empty until the zip is hosted; then the app can download it in place of importing. */
         const val ZIP_URL = ""
         const val ZIP_SHA256 = ""
