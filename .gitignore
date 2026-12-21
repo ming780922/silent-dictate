@@ -30,3 +30,12 @@ model_zip/
 # Misc logs
 *.log
 .DS_Store
+
+# Python
+__pycache__/
+*.pyc
+
+# Personal training data and weights (private; never commit)
+*.pth
+*.pt
+silent-dictate-training*.zip

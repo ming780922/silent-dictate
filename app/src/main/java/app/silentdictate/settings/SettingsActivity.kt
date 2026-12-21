@@ -76,6 +76,10 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var modelDownload: Button
     private lateinit var modelRemove: Button
 
+    private lateinit var trainLabel: View
+    private lateinit var trainCard: View
+    private lateinit var trainStatus: TextView
+
     private lateinit var updateStatus: TextView
     private lateinit var updateDetail: TextView
     private lateinit var updateProgress: android.widget.ProgressBar
@@ -122,6 +126,12 @@ class SettingsActivity : AppCompatActivity() {
         modelImport = findViewById(R.id.model_import)
         modelDownload = findViewById(R.id.model_download)
         modelRemove = findViewById(R.id.model_remove)
+        trainLabel = findViewById(R.id.train_label)
+        trainCard = findViewById(R.id.train_card)
+        trainStatus = findViewById(R.id.train_status)
+        findViewById<View>(R.id.train_record).setOnClickListener {
+            startActivity(Intent(this, app.silentdictate.training.RecordActivity::class.java))
+        }
         langEn = findViewById(R.id.lang_en)
         langZh = findViewById(R.id.lang_zh)
         langEn.setOnClickListener { setLanguage(Prefs.LANG_EN) }
@@ -198,6 +208,7 @@ class SettingsActivity : AppCompatActivity() {
         super.onResume()
         rebuildSteps()
         if (!ModelInstaller.busy) refreshModel()
+        refreshTraining()
         autoCheckUpdate()
     }
 
@@ -289,6 +300,17 @@ class SettingsActivity : AppCompatActivity() {
         modelManager = ModelManager(this, prefs.language)
         styleSegment(langEn, prefs.language == Prefs.LANG_EN)
         styleSegment(langZh, prefs.language == Prefs.LANG_ZH)
+        refreshTraining()
+    }
+
+    /** Personal training is for the Chinese model only (its training script is CNVSRC-specific). */
+    private fun refreshTraining() {
+        val zh = prefs.language == Prefs.LANG_ZH
+        trainLabel.visibility = if (zh) View.VISIBLE else View.GONE
+        trainCard.visibility = if (zh) View.VISIBLE else View.GONE
+        if (!zh) return
+        val n = app.silentdictate.training.TrainingStore(this, Prefs.LANG_ZH).count()
+        trainStatus.text = if (n == 0) "還沒有錄音。" else "已錄 $n 句。"
     }
 
     private fun refreshModel() {
